@@ -1,4 +1,4 @@
-import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { DiffOnMount, OnMount } from '@monaco-editor/react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -26,7 +26,6 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  Play,
   Regex,
   RotateCcw,
   Search,
@@ -37,14 +36,20 @@ import {
 const Editor = lazy(() => import('./monaco').then((module) => ({ default: module.Editor })))
 const DiffEditor = lazy(() => import('./monaco').then((module) => ({ default: module.DiffEditor })))
 
-type Notify = (message: string, kind?: 'success' | 'error') => void
-const FeedbackContext = createContext<Notify>(() => undefined)
+type Notify = (message: string) => void
 
 type ToolId = 'json-format' | 'text-diff' | 'markdown-editor' | 'curl-formatter' | 'url-codec' | 'base64-codec' | 'hash-generator' | 'timestamp' | 'word-count' | 'regex-tester'
 type TimestampUnit = 'ms' | 's'
 type Theme = 'dark' | 'light'
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 type JsonViewMode = 'tree' | 'text'
+type JsonTransform = 'format' | 'minify' | 'escape' | 'unescape'
+const jsonTransformTitles: Record<JsonTransform, string> = {
+  format: 'Formatted result',
+  minify: 'Minified result',
+  escape: 'Escaped result',
+  unescape: 'Unescaped result',
+}
 type MonacoEditor = Parameters<OnMount>[0]
 type HashAlgorithm = 'SHA-256' | 'SHA-384' | 'SHA-512'
 type HashEncoding = 'hex' | 'base64'
@@ -269,30 +274,50 @@ function openEditorSearch(editor: MonacoEditor | null) {
 }
 
 function CopyButton({ value, children, ariaLabel, compact = false }: { value: string; children: ReactNode; ariaLabel?: string; compact?: boolean }) {
-  const notify = useContext(FeedbackContext)
   const [copied, setCopied] = useState(false)
+  const [copyError, setCopyError] = useState(false)
   const copyTimer = useRef<number | undefined>(undefined)
 
   useEffect(() => () => {
     if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current)
   }, [])
 
+  useEffect(() => {
+    setCopied(false)
+    setCopyError(false)
+  }, [value])
+
   const copy = async () => {
     if (!value) return
     try {
       await navigator.clipboard.writeText(value)
       setCopied(true)
-      notify('Copied to clipboard')
+      setCopyError(false)
       if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current)
       copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
     } catch {
-      notify('Unable to copy to clipboard', 'error')
+      setCopied(false)
+      setCopyError(true)
+      if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => setCopyError(false), 1600)
     }
   }
 
+  const statusLabel = copyError ? 'Copy failed' : copied ? 'Copied' : undefined
+
   return (
-    <button className={`ghost-button copy-button${copied ? ' is-copied' : ''}`} onClick={copy} disabled={!value} aria-label={ariaLabel} title={ariaLabel ?? 'Copy to clipboard'}>
-      {copied ? (compact ? <Check size={15} /> : <><Check size={15} />Copied</>) : children}
+    <button
+      className={`ghost-button copy-button${copied ? ' is-copied' : ''}${copyError ? ' is-error' : ''}`}
+      onClick={copy}
+      disabled={!value}
+      aria-label={statusLabel ?? ariaLabel}
+      title={statusLabel ?? ariaLabel ?? 'Copy to clipboard'}
+    >
+      {copyError ? (
+        compact ? <span className="copy-error-mark" aria-hidden="true">!</span> : <><span aria-hidden="true">!</span>Copy failed</>
+      ) : copied ? (
+        compact ? <Check size={15} /> : <><Check size={15} />Copied</>
+      ) : children}
     </button>
   )
 }
@@ -303,49 +328,6 @@ function InlineMessage({ kind = 'error', children }: { kind?: 'error' | 'info'; 
       <span aria-hidden="true">{kind === 'error' ? '!' : 'i'}</span>
       {children}
     </p>
-  )
-}
-
-type ActionItem = {
-  label: string
-  onClick: () => void
-}
-
-function ActionMenu({ items, label = 'More' }: { items: ActionItem[]; label?: string }) {
-  const [open, setOpen] = useState(false)
-  const menuRef = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [open])
-
-  return (
-    <div className="action-menu" ref={menuRef}>
-      <button type="button" className="secondary-button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((current) => !current)}>
-        {label}<ChevronDown size={14} />
-      </button>
-      {open && (
-        <div className="action-menu-pop" role="menu">
-          {items.map((item) => (
-            <button key={item.label} type="button" role="menuitem" onClick={() => { item.onClick(); setOpen(false) }}>
-              {item.label}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
   )
 }
 
@@ -363,11 +345,9 @@ function App() {
   const [actionFeedback, setActionFeedback] = useState(false)
   const [sidebarExpanded, setSidebarExpanded] = useState(true)
   const [scrolled, setScrolled] = useState(false)
-  const [toast, setToast] = useState<{ message: string; kind: 'success' | 'error' } | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [paletteQuery, setPaletteQuery] = useState('')
   const feedbackTimer = useRef<number | undefined>(undefined)
-  const toastTimer = useRef<number | undefined>(undefined)
   const workspaceRef = useRef<HTMLElement | null>(null)
   const paletteInputRef = useRef<HTMLInputElement | null>(null)
   const activeMeta = tools.find((tool) => tool.id === activeTool)!
@@ -394,7 +374,6 @@ function App() {
 
   useEffect(() => () => {
     if (feedbackTimer.current !== undefined) window.clearTimeout(feedbackTimer.current)
-    if (toastTimer.current !== undefined) window.clearTimeout(toastTimer.current)
   }, [])
 
   useEffect(() => {
@@ -430,10 +409,14 @@ function App() {
         return
       }
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-        const primary = document.querySelector<HTMLButtonElement>('.tool-page:not([hidden]) .primary-button')
-        if (primary) {
+        const page = document.querySelector('.tool-page:not([hidden])')
+        const activeAction = page?.querySelector<HTMLButtonElement>('.transform-button.is-active')
+        const primary = page?.querySelector<HTMLButtonElement>('.primary-button')
+        const fallback = page?.querySelector<HTMLButtonElement>('[data-default-action="true"]')
+        const target = activeAction ?? primary ?? fallback
+        if (target) {
           event.preventDefault()
-          primary.click()
+          target.click()
         }
       }
     }
@@ -454,14 +437,11 @@ function App() {
     setPaletteOpen(false)
   }
 
-  const notify: Notify = (message, kind = 'success') => {
+  const notify: Notify = () => {
     setActionFeedback(false)
     window.requestAnimationFrame(() => setActionFeedback(true))
     if (feedbackTimer.current !== undefined) window.clearTimeout(feedbackTimer.current)
     feedbackTimer.current = window.setTimeout(() => setActionFeedback(false), 650)
-    setToast({ message, kind })
-    if (toastTimer.current !== undefined) window.clearTimeout(toastTimer.current)
-    toastTimer.current = window.setTimeout(() => setToast(null), 2200)
   }
 
   const paletteResults = tools.filter((tool) => {
@@ -471,7 +451,7 @@ function App() {
   })
 
   return (
-    <FeedbackContext.Provider value={notify}>
+    <>
       <div className={`app-shell ${sidebarExpanded ? 'sidebar-expanded' : 'sidebar-collapsed'}`}>
         <aside className="sidebar">
         <div className="brand">
@@ -555,11 +535,6 @@ function App() {
       </main>
 
       </div>
-      {toast && (
-        <div className={`toast is-visible ${toast.kind}`} role="status" aria-live="polite">
-          {toast.message}
-        </div>
-      )}
       {paletteOpen && (
         <div className="palette-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) setPaletteOpen(false) }}>
           <div className="command-palette" role="dialog" aria-modal="true" aria-label="Search tools">
@@ -600,7 +575,7 @@ function App() {
           </div>
         </div>
       )}
-    </FeedbackContext.Provider>
+    </>
   )
 }
 
@@ -611,48 +586,80 @@ function JsonFormatter({ theme, notify }: { theme: Theme; notify: Notify }) {
   const [error, setError] = useState('')
   const [viewMode, setViewMode] = useState<JsonViewMode>('tree')
   const [treeState, setTreeState] = useState({ revision: 0, expanded: true })
+  const [activeTransform, setActiveTransform] = useState<JsonTransform | null>('format')
+  const [stale, setStale] = useState(false)
   const sourceEditorRef = useRef<MonacoEditor | null>(null)
   const resultEditorRef = useRef<MonacoEditor | null>(null)
   const pendingResultSearch = useRef(false)
+  const programmaticEdit = useRef(false)
 
-  const transform = (compact: boolean) => {
+  const markProgrammaticEdit = () => {
+    programmaticEdit.current = true
+    window.setTimeout(() => {
+      programmaticEdit.current = false
+    }, 60)
+  }
+
+  const handleSourceChange = (value: string) => {
+    setSource(value)
+    if (programmaticEdit.current) return
+    setActiveTransform(null)
+    setStale(result !== '')
+  }
+
+  const transform = (action: 'format' | 'minify') => {
     if (!source.trim()) {
       setResult('')
+      setActiveTransform(null)
+      setStale(false)
       setError('Paste JSON into the left editor first')
       return
     }
     try {
       const nextValue = JSON.parse(source) as JsonValue
       setParsed(nextValue)
-      const formatted = JSON.stringify(nextValue, null, compact ? 0 : 2)
+      const formatted = JSON.stringify(nextValue, null, action === 'minify' ? 0 : 2)
       setResult(formatted)
-      if (!compact) setSource(formatted)
-      setViewMode(compact ? 'text' : 'tree')
+      if (action === 'format') {
+        markProgrammaticEdit()
+        setSource(formatted)
+      }
+      setViewMode(action === 'minify' ? 'text' : 'tree')
       setTreeState((state) => ({ revision: state.revision + 1, expanded: true }))
       setError('')
-      notify(compact ? 'JSON minified' : 'JSON formatted')
+      setActiveTransform(action)
+      setStale(false)
+      notify(action === 'minify' ? 'JSON minified' : 'JSON formatted')
     } catch (caught) {
       setResult('')
       setParsed(undefined)
+      setActiveTransform(null)
+      setStale(false)
       setError(jsonErrorDetail(source, caught))
     }
   }
 
   const clear = () => {
+    markProgrammaticEdit()
     setSource('')
     setResult('')
     setParsed(undefined)
     setError('')
+    setActiveTransform(null)
+    setStale(false)
     notify('Cleared')
   }
 
   const loadSample = () => {
+    markProgrammaticEdit()
     setSource(jsonStarter)
     setResult(JSON.stringify(jsonStarterValue, null, 2))
     setParsed(jsonStarterValue)
     setError('')
     setViewMode('tree')
     setTreeState((state) => ({ revision: state.revision + 1, expanded: true }))
+    setActiveTransform('format')
+    setStale(false)
     notify('Sample loaded')
   }
 
@@ -662,6 +669,8 @@ function JsonFormatter({ theme, notify }: { theme: Theme; notify: Notify }) {
 
   const escapeJson = () => {
     if (!source) {
+      setActiveTransform(null)
+      setStale(false)
       setError('Paste JSON into the left editor first')
       return
     }
@@ -670,11 +679,15 @@ function JsonFormatter({ theme, notify }: { theme: Theme; notify: Notify }) {
     setParsed(undefined)
     setViewMode('text')
     setError('')
+    setActiveTransform('escape')
+    setStale(false)
     notify('JSON escaped')
   }
 
   const unescapeJson = () => {
     if (!source) {
+      setActiveTransform(null)
+      setStale(false)
       setError('Paste escaped JSON into the left editor first')
       return
     }
@@ -692,10 +705,14 @@ function JsonFormatter({ theme, notify }: { theme: Theme; notify: Notify }) {
       }
       setViewMode('text')
       setError('')
+      setActiveTransform('unescape')
+      setStale(false)
       notify('JSON unescaped')
     } catch (caught) {
       setResult('')
       setParsed(undefined)
+      setActiveTransform(null)
+      setStale(false)
       setError(caught instanceof Error ? caught.message : 'Unable to unescape JSON')
     }
   }
@@ -717,16 +734,47 @@ function JsonFormatter({ theme, notify }: { theme: Theme; notify: Notify }) {
     }
   }
 
+  const resultTitle = activeTransform ? jsonTransformTitles[activeTransform] : 'Result'
+
   return (
     <div className="tool-layout editor-tool">
       <div className="toolbar">
         <div className="toolbar-group">
-          <button className="primary-button" onClick={() => transform(false)} title="Format JSON (⌘↵)"><Play size={15} fill="currentColor" />Format</button>
-          <button className="secondary-button" onClick={() => transform(true)} title="Minify JSON">Minify</button>
-          <ActionMenu items={[
-            { label: 'Escape JSON string', onClick: escapeJson },
-            { label: 'Unescape JSON string', onClick: unescapeJson },
-          ]} />
+          <div className="transform-group" role="group" aria-label="JSON transform">
+            <button
+              className={`secondary-button transform-button${activeTransform === 'format' ? ' is-active' : ''}`}
+              onClick={() => transform('format')}
+              aria-pressed={activeTransform === 'format'}
+              title="Format JSON (⌘↵)"
+              data-default-action="true"
+            >
+              Format
+            </button>
+            <button
+              className={`secondary-button transform-button${activeTransform === 'minify' ? ' is-active' : ''}`}
+              onClick={() => transform('minify')}
+              aria-pressed={activeTransform === 'minify'}
+              title="Minify JSON"
+            >
+              Minify
+            </button>
+            <button
+              className={`secondary-button transform-button${activeTransform === 'escape' ? ' is-active' : ''}`}
+              onClick={escapeJson}
+              aria-pressed={activeTransform === 'escape'}
+              title="Escape JSON string"
+            >
+              Escape
+            </button>
+            <button
+              className={`secondary-button transform-button${activeTransform === 'unescape' ? ' is-active' : ''}`}
+              onClick={unescapeJson}
+              aria-pressed={activeTransform === 'unescape'}
+              title="Unescape JSON string"
+            >
+              Unescape
+            </button>
+          </div>
           {!source.trim() && <button className="ghost-button" onClick={loadSample}><FileText size={15} />Sample</button>}
         </div>
         <div className="toolbar-group">
@@ -752,7 +800,7 @@ function JsonFormatter({ theme, notify }: { theme: Theme; notify: Notify }) {
           <Suspense fallback={<EditorFallback />}>
             <Editor
               value={source}
-              onChange={(value) => setSource(value ?? '')}
+              onChange={(value) => handleSourceChange(value ?? '')}
               onMount={(editor) => { sourceEditorRef.current = editor }}
               language="json"
               theme={theme === 'dark' ? 'vs-dark' : 'light'}
@@ -762,9 +810,9 @@ function JsonFormatter({ theme, notify }: { theme: Theme; notify: Notify }) {
         </EditorPanel>
         <div className="editor-panel">
           <div className="editor-panel-header">
-            <span>Formatted result</span>
+            <span>{resultTitle}</span>
             <div className="panel-header-actions">
-              <small>OUTPUT</small>
+              <small>{stale ? 'OUTPUT · STALE' : activeTransform ? `OUTPUT · ${activeTransform.toUpperCase()}` : 'OUTPUT'}</small>
               {viewMode === 'tree' && parsed !== undefined && (
                 <div className="tree-actions">
                   <button onClick={() => setAllExpanded(true)} title="Expand all"><ChevronsDown size={14} />Expand all</button>
@@ -791,7 +839,7 @@ function JsonFormatter({ theme, notify }: { theme: Theme; notify: Notify }) {
           </div>
         </div>
       </div>
-      <p className="tool-hint">Everything runs locally in your browser. Escape converts text into a JSON string; Unescape reverses it. Press ⌘/Ctrl + Enter to format.</p>
+      <p className="tool-hint">Choose Format, Minify, Escape, or Unescape; the highlighted action reflects the current result and clears when you edit the input. Press ⌘/Ctrl + Enter to run the highlighted action or Format.</p>
     </div>
   )
 }
