@@ -340,24 +340,34 @@ button:not(:disabled):active {
 .toolbar .secondary-button.is-active:hover {
   color: var(--accent-strong);
   background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  border-color: transparent;
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 20%, transparent);
 }
-.transform-group { display: flex; flex-wrap: wrap; gap: 4px; }
+.transform-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.transform-group .secondary-button { padding: 0 13px; }
 
-.view-switcher { display: inline-flex; padding: 3px; border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--track); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .16); }
-.view-switcher button {
+.view-switcher, .segmented {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--track);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .16);
+}
+.view-switcher button, .segmented button {
   height: 26px;
-  padding: 0 11px;
+  padding: 0 13px;
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
-  color: var(--text-subtle);
-  font-size: 11.5px;
+  color: var(--text-muted);
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: .18s var(--ease-spring);
 }
-.view-switcher button.active {
+.view-switcher button:hover:not(.active), .segmented button:hover:not(.active) { color: var(--text); background: var(--surface-hover); }
+.view-switcher button.active, .segmented button.active {
   color: var(--accent-strong);
   background: var(--accent-soft);
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 20%, transparent);
@@ -467,24 +477,7 @@ button:not(:disabled):active {
 
 .cards-tool { max-width: 1080px; margin: 0 auto; }
 .timestamp-topline { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
-.segmented { display: inline-flex; padding: 3px; border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--track); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .16); }
-.segmented button {
-  min-width: 78px;
-  height: 30px;
-  padding: 7px 13px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.segmented button.active {
-  color: var(--accent-strong);
-  background: var(--accent-soft);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 20%, transparent);
-}
+.segmented button { min-width: 78px; }
 .converter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .converter-card {
   padding: 26px;

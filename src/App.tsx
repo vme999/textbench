@@ -1168,7 +1168,7 @@ function CurlFormatter({ notify }: { notify: Notify }) {
     <div className="tool-layout editor-tool codec-tool">
       <div className="toolbar">
         <div className="toolbar-group">
-          <button className="primary-button" onClick={format} title="Format request (⌘↵)"><Terminal size={15} />Format request</button>
+          <button className="primary-button" onClick={format} title="Format (⌘↵)">Format</button>
           {!input && <button className="ghost-button" onClick={loadSample}><FileText size={15} />Sample</button>}
         </div>
         <div className="toolbar-group">
