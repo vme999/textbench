@@ -282,7 +282,9 @@ function App() {
   const [theme, setTheme] = useState<Theme>('light')
   const [actionFeedback, setActionFeedback] = useState(false)
   const [sidebarExpanded, setSidebarExpanded] = useState(true)
+  const [scrolled, setScrolled] = useState(false)
   const feedbackTimer = useRef<number | undefined>(undefined)
+  const workspaceRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     const onHashChange = () => setActiveTool(currentToolFromHash())
@@ -297,6 +299,31 @@ function App() {
   useEffect(() => () => {
     if (feedbackTimer.current !== undefined) window.clearTimeout(feedbackTimer.current)
   }, [])
+
+  useEffect(() => {
+    const node = workspaceRef.current
+    if (!node) return
+    let frame = 0
+    const onScroll = () => {
+      if (frame) return
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
+        setScrolled(node.scrollTop > 8)
+      })
+    }
+    node.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      node.removeEventListener('scroll', onScroll)
+      if (frame) window.cancelAnimationFrame(frame)
+    }
+  }, [])
+
+  useEffect(() => {
+    const node = workspaceRef.current
+    if (!node) return
+    node.scrollTop = 0
+    setScrolled(false)
+  }, [activeTool])
 
   const switchTool = (tool: ToolId) => {
     window.location.hash = tool
@@ -354,7 +381,7 @@ function App() {
       </aside>
 
       <main className="main-area">
-        <header className="topbar">
+        <header className={`topbar${scrolled ? ' is-scrolled' : ''}`}>
           <div>
             <h1>{activeMeta.title ?? activeMeta.label}</h1>
             <p>{activeMeta.description}</p>
@@ -369,7 +396,7 @@ function App() {
           </button>
         </header>
 
-        <section className={`workspace${actionFeedback ? ' action-feedback' : ''}`}>
+        <section ref={workspaceRef} className={`workspace${actionFeedback ? ' action-feedback' : ''}`}>
           <div className="tool-page" hidden={activeTool !== 'json-format'}><JsonFormatter theme={theme} notify={notify} /></div>
           <div className="tool-page" hidden={activeTool !== 'text-diff'}><TextDiff theme={theme} notify={notify} /></div>
           <div className="tool-page" hidden={activeTool !== 'markdown-editor'}><MarkdownEditor theme={theme} notify={notify} /></div>
