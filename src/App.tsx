@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import Editor, { DiffEditor, type DiffOnMount, type OnMount } from '@monaco-editor/react'
+import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { DiffOnMount, OnMount } from '@monaco-editor/react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
   AlignLeft,
+  ArrowLeftRight,
   ArrowRight,
   Binary,
   Braces,
@@ -33,6 +34,12 @@ import {
   Terminal,
 } from 'lucide-react'
 
+const Editor = lazy(() => import('./monaco').then((module) => ({ default: module.Editor })))
+const DiffEditor = lazy(() => import('./monaco').then((module) => ({ default: module.DiffEditor })))
+
+type Notify = (message: string, kind?: 'success' | 'error') => void
+const FeedbackContext = createContext<Notify>(() => undefined)
+
 type ToolId = 'json-format' | 'text-diff' | 'markdown-editor' | 'curl-formatter' | 'url-codec' | 'base64-codec' | 'hash-generator' | 'timestamp' | 'word-count' | 'regex-tester'
 type TimestampUnit = 'ms' | 's'
 type Theme = 'dark' | 'light'
@@ -45,20 +52,21 @@ type HashEncoding = 'hex' | 'base64'
 const tools: Array<{
   id: ToolId
   label: string
+  shortLabel: string
   title?: string
   description: string
   icon: typeof Braces
 }> = [
-  { id: 'json-format', label: 'JSON Formatter', description: 'Format, minify, and validate JSON', icon: Braces },
-  { id: 'text-diff', label: 'Monaco Diff Editor', description: 'Compare text or code side by side', icon: Code2 },
-  { id: 'markdown-editor', label: 'Markdown Editor', description: 'Write Markdown with a live preview', icon: FileText },
-  { id: 'timestamp', label: 'Timestamp Converter', description: 'Convert between dates and timestamps', icon: Clock3 },
-  { id: 'word-count', label: 'Text Counter', description: 'Count characters and words in real time', icon: AlignLeft },
-  { id: 'regex-tester', label: 'Regex Tester', description: 'Test regular expressions with live match details', icon: Regex },
-  { id: 'curl-formatter', label: 'cURL Formatter', description: 'Extract request details and remove headers and cookies', icon: Terminal },
-  { id: 'url-codec', label: 'URL Converter', title: 'URL Encoder / Decoder', description: 'Encode or decode URLs and URL components', icon: Hash },
-  { id: 'base64-codec', label: 'Base64 Converter', title: 'Base64 Encoder / Decoder', description: 'Encode or decode UTF-8 text with Base64', icon: Binary },
-  { id: 'hash-generator', label: 'Hash Generator', description: 'Generate SHA hashes from UTF-8 text', icon: Fingerprint },
+  { id: 'json-format', label: 'JSON Formatter', shortLabel: 'JSON', description: 'Format, minify, and validate JSON', icon: Braces },
+  { id: 'text-diff', label: 'Monaco Diff Editor', shortLabel: 'Diff', description: 'Compare text or code side by side', icon: Code2 },
+  { id: 'markdown-editor', label: 'Markdown Editor', shortLabel: 'MD', description: 'Write Markdown with a live preview', icon: FileText },
+  { id: 'timestamp', label: 'Timestamp Converter', shortLabel: 'Time', description: 'Convert between dates and timestamps', icon: Clock3 },
+  { id: 'word-count', label: 'Text Counter', shortLabel: 'Count', description: 'Count characters and words in real time', icon: AlignLeft },
+  { id: 'regex-tester', label: 'Regex Tester', shortLabel: 'Regex', description: 'Test regular expressions with live match details', icon: Regex },
+  { id: 'curl-formatter', label: 'cURL Formatter', shortLabel: 'cURL', description: 'Extract request details and remove headers and cookies', icon: Terminal },
+  { id: 'url-codec', label: 'URL Converter', shortLabel: 'URL', title: 'URL Encoder / Decoder', description: 'Encode or decode URLs and URL components', icon: Hash },
+  { id: 'base64-codec', label: 'Base64 Converter', shortLabel: 'Base64', title: 'Base64 Encoder / Decoder', description: 'Encode or decode UTF-8 text with Base64', icon: Binary },
+  { id: 'hash-generator', label: 'Hash Generator', shortLabel: 'Hash', description: 'Generate SHA hashes from UTF-8 text', icon: Fingerprint },
 ]
 
 const toolIds = new Set<ToolId>(tools.map((tool) => tool.id))
@@ -260,31 +268,109 @@ function openEditorSearch(editor: MonacoEditor | null) {
   void editor.getAction('actions.find')?.run()
 }
 
-function CopyButton({ value, children, ariaLabel }: { value: string; children: ReactNode; ariaLabel?: string }) {
+function CopyButton({ value, children, ariaLabel, compact = false }: { value: string; children: ReactNode; ariaLabel?: string; compact?: boolean }) {
+  const notify = useContext(FeedbackContext)
+  const [copied, setCopied] = useState(false)
+  const copyTimer = useRef<number | undefined>(undefined)
+
+  useEffect(() => () => {
+    if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current)
+  }, [])
+
   const copy = async () => {
     if (!value) return
     try {
       await navigator.clipboard.writeText(value)
+      setCopied(true)
+      notify('Copied to clipboard')
+      if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
     } catch {
-      // Clipboard access can be unavailable outside a secure browser context.
+      notify('Unable to copy to clipboard', 'error')
     }
   }
 
   return (
-    <button className="ghost-button copy-button" onClick={copy} disabled={!value} aria-label={ariaLabel}>
-      {children}
+    <button className={`ghost-button copy-button${copied ? ' is-copied' : ''}`} onClick={copy} disabled={!value} aria-label={ariaLabel} title={ariaLabel ?? 'Copy to clipboard'}>
+      {copied ? (compact ? <Check size={15} /> : <><Check size={15} />Copied</>) : children}
     </button>
   )
 }
 
+function InlineMessage({ kind = 'error', children }: { kind?: 'error' | 'info'; children: ReactNode }) {
+  return (
+    <p className={`inline-message ${kind}`} role={kind === 'error' ? 'alert' : undefined}>
+      <span aria-hidden="true">{kind === 'error' ? '!' : 'i'}</span>
+      {children}
+    </p>
+  )
+}
+
+type ActionItem = {
+  label: string
+  onClick: () => void
+}
+
+function ActionMenu({ items, label = 'More' }: { items: ActionItem[]; label?: string }) {
+  const [open, setOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+
+  return (
+    <div className="action-menu" ref={menuRef}>
+      <button type="button" className="secondary-button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((current) => !current)}>
+        {label}<ChevronDown size={14} />
+      </button>
+      {open && (
+        <div className="action-menu-pop" role="menu">
+          {items.map((item) => (
+            <button key={item.label} type="button" role="menuitem" onClick={() => { item.onClick(); setOpen(false) }}>
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function EditorFallback() {
+  return <div className="editor-loading">Loading editor…</div>
+}
+
 function App() {
   const [activeTool, setActiveTool] = useState<ToolId>(currentToolFromHash)
-  const [theme, setTheme] = useState<Theme>('light')
+  const [theme, setTheme] = useState<Theme>(() => {
+    const current = document.documentElement.dataset.theme
+    if (current === 'dark' || current === 'light') return current
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  })
   const [actionFeedback, setActionFeedback] = useState(false)
   const [sidebarExpanded, setSidebarExpanded] = useState(true)
   const [scrolled, setScrolled] = useState(false)
+  const [toast, setToast] = useState<{ message: string; kind: 'success' | 'error' } | null>(null)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [paletteQuery, setPaletteQuery] = useState('')
   const feedbackTimer = useRef<number | undefined>(undefined)
+  const toastTimer = useRef<number | undefined>(undefined)
   const workspaceRef = useRef<HTMLElement | null>(null)
+  const paletteInputRef = useRef<HTMLInputElement | null>(null)
+  const activeMeta = tools.find((tool) => tool.id === activeTool)!
 
   useEffect(() => {
     const onHashChange = () => setActiveTool(currentToolFromHash())
@@ -294,10 +380,21 @@ function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#0b0d12' : '#eef0f4')
+    try {
+      window.localStorage.setItem('textbench-theme', theme)
+    } catch {
+      // Theme persistence is optional; private browsing can reject storage access.
+    }
   }, [theme])
+
+  useEffect(() => {
+    document.title = `${activeMeta.title ?? activeMeta.label} · TextBench`
+  }, [activeMeta])
 
   useEffect(() => () => {
     if (feedbackTimer.current !== undefined) window.clearTimeout(feedbackTimer.current)
+    if (toastTimer.current !== undefined) window.clearTimeout(toastTimer.current)
   }, [])
 
   useEffect(() => {
@@ -325,22 +422,58 @@ function App() {
     setScrolled(false)
   }, [activeTool])
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPaletteOpen(true)
+        return
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+        const primary = document.querySelector<HTMLButtonElement>('.tool-page:not([hidden]) .primary-button')
+        if (primary) {
+          event.preventDefault()
+          primary.click()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  useEffect(() => {
+    if (!paletteOpen) return
+    setPaletteQuery('')
+    const frame = window.requestAnimationFrame(() => paletteInputRef.current?.focus())
+    return () => window.cancelAnimationFrame(frame)
+  }, [paletteOpen])
+
   const switchTool = (tool: ToolId) => {
     window.location.hash = tool
     setActiveTool(tool)
+    setPaletteOpen(false)
   }
 
-  const notify = () => {
+  const notify: Notify = (message, kind = 'success') => {
     setActionFeedback(false)
     window.requestAnimationFrame(() => setActionFeedback(true))
     if (feedbackTimer.current !== undefined) window.clearTimeout(feedbackTimer.current)
     feedbackTimer.current = window.setTimeout(() => setActionFeedback(false), 650)
+    setToast({ message, kind })
+    if (toastTimer.current !== undefined) window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(null), 2200)
   }
-  const activeMeta = tools.find((tool) => tool.id === activeTool)!
+
+  const paletteResults = tools.filter((tool) => {
+    const query = paletteQuery.trim().toLowerCase()
+    if (!query) return true
+    return `${tool.label} ${tool.title ?? ''} ${tool.shortLabel} ${tool.description}`.toLowerCase().includes(query)
+  })
 
   return (
-    <div className={`app-shell ${sidebarExpanded ? 'sidebar-expanded' : 'sidebar-collapsed'}`}>
-      <aside className="sidebar">
+    <FeedbackContext.Provider value={notify}>
+      <div className={`app-shell ${sidebarExpanded ? 'sidebar-expanded' : 'sidebar-collapsed'}`}>
+        <aside className="sidebar">
         <div className="brand">
           <div className="brand-mark"><ChevronRight size={21} strokeWidth={2.8} /></div>
           <div>
@@ -362,7 +495,8 @@ function App() {
                 aria-current={activeTool === tool.id ? 'page' : undefined}
               >
                 <Icon size={18} />
-                <span>{tool.label}</span>
+                <span className="nav-label-full">{tool.label}</span>
+                <span className="nav-label-short">{tool.shortLabel}</span>
               </button>
             )
           })}
@@ -386,14 +520,24 @@ function App() {
             <h1>{activeMeta.title ?? activeMeta.label}</h1>
             <p>{activeMeta.description}</p>
           </div>
-          <button
-            className="icon-button"
-            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
-          >
-            {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-          </button>
+          <div className="topbar-actions">
+            <button
+              className="icon-button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Search tools"
+              title="Search tools (⌘K)"
+            >
+              <Search size={18} />
+            </button>
+            <button
+              className="icon-button"
+              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
+            >
+              {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+            </button>
+          </div>
         </header>
 
         <section ref={workspaceRef} className={`workspace${actionFeedback ? ' action-feedback' : ''}`}>
@@ -402,19 +546,65 @@ function App() {
           <div className="tool-page" hidden={activeTool !== 'markdown-editor'}><MarkdownEditor theme={theme} notify={notify} /></div>
           <div className="tool-page" hidden={activeTool !== 'url-codec'}><UrlCodec notify={notify} /></div>
           <div className="tool-page" hidden={activeTool !== 'timestamp'}><TimestampConverter notify={notify} /></div>
-          <div className="tool-page" hidden={activeTool !== 'word-count'}><WordCounter /></div>
-          <div className="tool-page" hidden={activeTool !== 'regex-tester'}><RegexTester /></div>
+          <div className="tool-page" hidden={activeTool !== 'word-count'}><WordCounter notify={notify} /></div>
+          <div className="tool-page" hidden={activeTool !== 'regex-tester'}><RegexTester notify={notify} /></div>
           <div className="tool-page" hidden={activeTool !== 'curl-formatter'}><CurlFormatter notify={notify} /></div>
           <div className="tool-page" hidden={activeTool !== 'base64-codec'}><Base64Codec notify={notify} /></div>
           <div className="tool-page" hidden={activeTool !== 'hash-generator'}><HashGenerator notify={notify} /></div>
         </section>
       </main>
 
-    </div>
+      </div>
+      {toast && (
+        <div className={`toast is-visible ${toast.kind}`} role="status" aria-live="polite">
+          {toast.message}
+        </div>
+      )}
+      {paletteOpen && (
+        <div className="palette-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) setPaletteOpen(false) }}>
+          <div className="command-palette" role="dialog" aria-modal="true" aria-label="Search tools">
+            <div className="palette-search">
+              <Search size={16} />
+              <input
+                ref={paletteInputRef}
+                value={paletteQuery}
+                onChange={(event) => setPaletteQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') setPaletteOpen(false)
+                  if (event.key === 'Enter' && paletteResults[0]) {
+                    event.preventDefault()
+                    switchTool(paletteResults[0].id)
+                  }
+                }}
+                placeholder="Search tools…"
+                aria-label="Search tools"
+              />
+              <kbd>⌘K</kbd>
+            </div>
+            <div className="palette-list">
+              {paletteResults.map((tool) => {
+                const Icon = tool.icon
+                return (
+                  <button key={tool.id} type="button" className={activeTool === tool.id ? 'is-active' : ''} onClick={() => switchTool(tool.id)}>
+                    <span className="palette-icon"><Icon size={17} /></span>
+                    <span className="palette-copy">
+                      <strong>{tool.title ?? tool.label}</strong>
+                      <small>{tool.description}</small>
+                    </span>
+                    <ArrowRight size={15} />
+                  </button>
+                )
+              })}
+              {paletteResults.length === 0 && <p className="palette-empty">No tools found</p>}
+            </div>
+          </div>
+        </div>
+      )}
+    </FeedbackContext.Provider>
   )
 }
 
-function JsonFormatter({ theme, notify }: { theme: Theme; notify: (message: string) => void }) {
+function JsonFormatter({ theme, notify }: { theme: Theme; notify: Notify }) {
   const [source, setSource] = useState(jsonStarter)
   const [result, setResult] = useState(JSON.stringify(jsonStarterValue, null, 2))
   const [parsed, setParsed] = useState<JsonValue | undefined>(jsonStarterValue)
@@ -453,6 +643,17 @@ function JsonFormatter({ theme, notify }: { theme: Theme; notify: (message: stri
     setResult('')
     setParsed(undefined)
     setError('')
+    notify('Cleared')
+  }
+
+  const loadSample = () => {
+    setSource(jsonStarter)
+    setResult(JSON.stringify(jsonStarterValue, null, 2))
+    setParsed(jsonStarterValue)
+    setError('')
+    setViewMode('tree')
+    setTreeState((state) => ({ revision: state.revision + 1, expanded: true }))
+    notify('Sample loaded')
   }
 
   const setAllExpanded = (expanded: boolean) => {
@@ -520,10 +721,13 @@ function JsonFormatter({ theme, notify }: { theme: Theme; notify: (message: stri
     <div className="tool-layout editor-tool">
       <div className="toolbar">
         <div className="toolbar-group">
-          <button className="primary-button" onClick={() => transform(false)}><Play size={15} fill="currentColor" />Format</button>
-          <button className="secondary-button" onClick={() => transform(true)}><Minimize2 size={15} />Minify</button>
-          <button className="secondary-button" onClick={escapeJson}>Escape</button>
-          <button className="secondary-button" onClick={unescapeJson}>Unescape</button>
+          <button className="primary-button" onClick={() => transform(false)} title="Format JSON (⌘↵)"><Play size={15} fill="currentColor" />Format</button>
+          <button className="secondary-button" onClick={() => transform(true)} title="Minify JSON">Minify</button>
+          <ActionMenu items={[
+            { label: 'Escape JSON string', onClick: escapeJson },
+            { label: 'Unescape JSON string', onClick: unescapeJson },
+          ]} />
+          {!source.trim() && <button className="ghost-button" onClick={loadSample}><FileText size={15} />Sample</button>}
         </div>
         <div className="toolbar-group">
           {parsed !== undefined && (
@@ -532,10 +736,12 @@ function JsonFormatter({ theme, notify }: { theme: Theme; notify: (message: stri
               <button className={viewMode === 'text' ? 'active' : ''} onClick={() => setViewMode('text')} aria-pressed={viewMode === 'text'}>Source</button>
             </div>
           )}
-          <CopyButton value={result}><Copy size={15} />Copy result</CopyButton>
+          <CopyButton value={result}><Copy size={15} />Copy</CopyButton>
           <button className="ghost-button" onClick={clear}><Eraser size={15} />Clear</button>
         </div>
       </div>
+
+      {error && <InlineMessage>{error}</InlineMessage>}
 
       <div className="split-editors">
         <EditorPanel
@@ -543,19 +749,22 @@ function JsonFormatter({ theme, notify }: { theme: Theme; notify: (message: stri
           badge="INPUT"
           headerAction={<PanelSearchButton onClick={() => openEditorSearch(sourceEditorRef.current)} />}
         >
-          <Editor
-            value={source}
-            onChange={(value) => setSource(value ?? '')}
-            onMount={(editor) => { sourceEditorRef.current = editor }}
-            language="json"
-            theme={theme === 'dark' ? 'vs-dark' : 'light'}
-            options={editorOptions(false)}
-          />
+          <Suspense fallback={<EditorFallback />}>
+            <Editor
+              value={source}
+              onChange={(value) => setSource(value ?? '')}
+              onMount={(editor) => { sourceEditorRef.current = editor }}
+              language="json"
+              theme={theme === 'dark' ? 'vs-dark' : 'light'}
+              options={editorOptions(false)}
+            />
+          </Suspense>
         </EditorPanel>
         <div className="editor-panel">
           <div className="editor-panel-header">
             <span>Formatted result</span>
             <div className="panel-header-actions">
+              <small>OUTPUT</small>
               {viewMode === 'tree' && parsed !== undefined && (
                 <div className="tree-actions">
                   <button onClick={() => setAllExpanded(true)} title="Expand all"><ChevronsDown size={14} />Expand all</button>
@@ -569,18 +778,20 @@ function JsonFormatter({ theme, notify }: { theme: Theme; notify: (message: stri
             {viewMode === 'tree' ? (
               <JsonTree value={parsed} treeState={treeState} />
             ) : (
-              <Editor
-                value={result}
-                onMount={onResultEditorMount}
-                language="json"
-                theme={theme === 'dark' ? 'vs-dark' : 'light'}
-                options={editorOptions(true)}
-              />
+              <Suspense fallback={<EditorFallback />}>
+                <Editor
+                  value={result}
+                  onMount={onResultEditorMount}
+                  language="json"
+                  theme={theme === 'dark' ? 'vs-dark' : 'light'}
+                  options={editorOptions(true)}
+                />
+              </Suspense>
             )}
           </div>
         </div>
       </div>
-      {error && <div className="error-banner" role="alert"><span>!</span>{error}</div>}
+      <p className="tool-hint">Everything runs locally in your browser. Escape converts text into a JSON string; Unescape reverses it. Press ⌘/Ctrl + Enter to format.</p>
     </div>
   )
 }
@@ -659,11 +870,41 @@ function JsonPrimitive({ value }: { value: JsonValue }) {
   return <span className="tree-value number">{String(value)}</span>
 }
 
-function TextDiff({ theme, notify }: { theme: Theme; notify: (message: string) => void }) {
+function TextDiff({ theme, notify }: { theme: Theme; notify: Notify }) {
   const diffRef = useRef<Parameters<DiffOnMount>[0] | null>(null)
+  const [narrow, setNarrow] = useState(false)
+  const [ignoreWhitespace, setIgnoreWhitespace] = useState(false)
+
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 800px)')
+    const update = () => setNarrow(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+
+  useEffect(() => {
+    diffRef.current?.updateOptions({ ignoreTrimWhitespace: ignoreWhitespace })
+  }, [ignoreWhitespace])
 
   const onMount: DiffOnMount = (editor) => {
     diffRef.current = editor
+  }
+
+  const swap = () => {
+    const editor = diffRef.current
+    if (!editor) return
+    const original = editor.getOriginalEditor().getValue()
+    const modified = editor.getModifiedEditor().getValue()
+    editor.getOriginalEditor().setValue(modified)
+    editor.getModifiedEditor().setValue(original)
+    notify('Sides swapped')
+  }
+
+  const reset = () => {
+    diffRef.current?.getOriginalEditor().setValue(diffOriginalStarter)
+    diffRef.current?.getModifiedEditor().setValue(diffModifiedStarter)
+    notify('Sample restored')
   }
 
   const clear = () => {
@@ -675,9 +916,16 @@ function TextDiff({ theme, notify }: { theme: Theme; notify: (message: string) =
   return (
     <div className="tool-layout editor-tool">
       <div className="toolbar">
-        <div className="diff-legend">
-          <span><i className="legend-dot removed" />Original</span>
-          <span><i className="legend-dot added" />Modified</span>
+        <div className="toolbar-group">
+          <div className="diff-legend">
+            <span><i className="legend-dot removed" />Original</span>
+            <span><i className="legend-dot added" />Modified</span>
+          </div>
+          <button className="secondary-button" onClick={swap}><ArrowLeftRight size={15} />Swap</button>
+          <button className={`secondary-button${ignoreWhitespace ? ' is-active' : ''}`} onClick={() => setIgnoreWhitespace((current) => !current)} aria-pressed={ignoreWhitespace}>
+            Ignore whitespace
+          </button>
+          <button className="ghost-button" onClick={reset}>Reset</button>
         </div>
         <button className="ghost-button" onClick={clear}><Eraser size={15} />Clear</button>
       </div>
@@ -686,25 +934,29 @@ function TextDiff({ theme, notify }: { theme: Theme; notify: (message: string) =
           <div><span>Original</span><PanelSearchButton onClick={() => openEditorSearch(diffRef.current?.getOriginalEditor() ?? null)} /></div>
           <div><span>Modified</span><PanelSearchButton onClick={() => openEditorSearch(diffRef.current?.getModifiedEditor() ?? null)} /></div>
         </div>
-        <DiffEditor
-          original={diffOriginalStarter}
-          modified={diffModifiedStarter}
-          language="text"
-          theme={theme === 'dark' ? 'vs-dark' : 'light'}
-          onMount={onMount}
-          options={{
-            automaticLayout: true,
-            minimap: { enabled: false },
-            renderSideBySide: true,
-            wordWrap: 'on',
-            fontSize: 14,
-            lineHeight: 22,
-            padding: { top: 14 },
-            scrollBeyondLastLine: false,
-            originalEditable: true,
-          }}
-        />
+        <Suspense fallback={<EditorFallback />}>
+          <DiffEditor
+            original={diffOriginalStarter}
+            modified={diffModifiedStarter}
+            language="text"
+            theme={theme === 'dark' ? 'vs-dark' : 'light'}
+            onMount={onMount}
+            options={{
+              automaticLayout: true,
+              minimap: { enabled: false },
+              renderSideBySide: !narrow,
+              wordWrap: 'on',
+              fontSize: 14,
+              lineHeight: 22,
+              padding: { top: 14 },
+              scrollBeyondLastLine: false,
+              originalEditable: true,
+              ignoreTrimWhitespace: ignoreWhitespace,
+            }}
+          />
+        </Suspense>
       </div>
+      <p className="tool-hint">Both sides are editable. On narrow screens the diff switches to inline view; press ⌘/Ctrl + F inside the editor to search.</p>
     </div>
   )
 }
@@ -728,7 +980,7 @@ const greeting = 'Hello, TextBench!'
 | Live preview | Ready |
 `
 
-function MarkdownEditor({ theme, notify }: { theme: Theme; notify: (message: string) => void }) {
+function MarkdownEditor({ theme, notify }: { theme: Theme; notify: Notify }) {
   const [source, setSource] = useState(markdownStarter)
   const sourceEditorRef = useRef<MonacoEditor | null>(null)
 
@@ -737,12 +989,18 @@ function MarkdownEditor({ theme, notify }: { theme: Theme; notify: (message: str
     notify('Markdown cleared')
   }
 
+  const loadSample = () => {
+    setSource(markdownStarter)
+    notify('Sample loaded')
+  }
+
   return (
     <div className="tool-layout editor-tool markdown-tool">
       <div className="toolbar">
         <div className="markdown-status">Live preview updates as you type</div>
         <div className="toolbar-group">
-          <CopyButton value={source}><Copy size={15} />Copy Markdown</CopyButton>
+          <CopyButton value={source}><Copy size={15} />Copy</CopyButton>
+          {!source && <button className="ghost-button" onClick={loadSample}><FileText size={15} />Sample</button>}
           <button className="ghost-button" onClick={clear} disabled={!source}><Eraser size={15} />Clear</button>
         </div>
       </div>
@@ -750,21 +1008,23 @@ function MarkdownEditor({ theme, notify }: { theme: Theme; notify: (message: str
       <div className="split-editors markdown-panels">
         <EditorPanel
           title="Markdown source"
-          badge=".MD"
+          badge="INPUT"
           headerAction={<PanelSearchButton onClick={() => openEditorSearch(sourceEditorRef.current)} />}
         >
-          <Editor
-            value={source}
-            onChange={(value) => setSource(value ?? '')}
-            onMount={(editor) => { sourceEditorRef.current = editor }}
-            language="markdown"
-            theme={theme === 'dark' ? 'vs-dark' : 'light'}
-            options={editorOptions(false)}
-          />
+          <Suspense fallback={<EditorFallback />}>
+            <Editor
+              value={source}
+              onChange={(value) => setSource(value ?? '')}
+              onMount={(editor) => { sourceEditorRef.current = editor }}
+              language="markdown"
+              theme={theme === 'dark' ? 'vs-dark' : 'light'}
+              options={editorOptions(false)}
+            />
+          </Suspense>
         </EditorPanel>
 
         <div className="editor-panel">
-          <div className="editor-panel-header"><span>Live preview</span><small>RENDERED</small></div>
+          <div className="editor-panel-header"><span>Live preview</span><small>PREVIEW</small></div>
           <div className="markdown-preview">
             {source ? (
               <ReactMarkdown remarkPlugins={[remarkGfm]}>{source}</ReactMarkdown>
@@ -774,6 +1034,7 @@ function MarkdownEditor({ theme, notify }: { theme: Theme; notify: (message: str
           </div>
         </div>
       </div>
+      <p className="tool-hint">GitHub Flavored Markdown is supported, including tables and task lists. Preview updates as you type.</p>
     </div>
   )
 }
@@ -825,7 +1086,7 @@ function EditorPanel({
   )
 }
 
-function CurlFormatter({ notify }: { notify: (message: string) => void }) {
+function CurlFormatter({ notify }: { notify: Notify }) {
   const [input, setInput] = useState(curlStarter)
   const [output, setOutput] = useState(() => formatCurlRequest(curlStarter))
   const [error, setError] = useState('')
@@ -845,22 +1106,32 @@ function CurlFormatter({ notify }: { notify: (message: string) => void }) {
     setInput('')
     setOutput('')
     setError('')
+    notify('Cleared')
+  }
+
+  const loadSample = () => {
+    setInput(curlStarter)
+    setOutput(formatCurlRequest(curlStarter))
+    setError('')
+    notify('Sample loaded')
   }
 
   return (
     <div className="tool-layout editor-tool codec-tool">
       <div className="toolbar">
         <div className="toolbar-group">
-          <button className="primary-button" onClick={format}><Terminal size={15} />Format request</button>
+          <button className="primary-button" onClick={format} title="Format request (⌘↵)"><Terminal size={15} />Format request</button>
+          {!input && <button className="ghost-button" onClick={loadSample}><FileText size={15} />Sample</button>}
         </div>
         <div className="toolbar-group">
-          <CopyButton value={output}><Copy size={15} />Copy result</CopyButton>
+          <CopyButton value={output}><Copy size={15} />Copy</CopyButton>
           <button className="ghost-button" onClick={clear}><Eraser size={15} />Clear</button>
         </div>
       </div>
+      {error && <InlineMessage>{error}</InlineMessage>}
       <div className="split-editors codec-panels">
         <div className="editor-panel">
-          <div className="editor-panel-header"><span>cURL command</span><small>REQUEST</small></div>
+          <div className="editor-panel-header"><span>cURL command</span><small>INPUT</small></div>
           <textarea
             value={input}
             onChange={(event) => {
@@ -874,91 +1145,91 @@ function CurlFormatter({ notify }: { notify: (message: string) => void }) {
           />
         </div>
         <div className="editor-panel">
-          <div className="editor-panel-header"><span>Request summary</span><small>PLAIN TEXT</small></div>
+          <div className="editor-panel-header"><span>Request summary</span><small>OUTPUT</small></div>
           <textarea value={output} readOnly placeholder="The formatted request summary will appear here…" spellCheck={false} />
         </div>
       </div>
-      {error && <div className="error-banner" role="alert"><span>!</span>{error}</div>}
       <p className="tool-hint">The request URL, method, and payload are extracted from the cURL command. Headers, cookies, and other options are excluded.</p>
     </div>
   )
 }
 
-function UrlCodec({ notify }: { notify: (message: string) => void }) {
+function UrlCodec({ notify }: { notify: Notify }) {
   const [input, setInput] = useState(urlStarter)
-  const [output, setOutput] = useState(() => encodeURIComponent(urlStarter))
   const [mode, setMode] = useState<'component' | 'url'>('component')
-  const [error, setError] = useState('')
+  const [direction, setDirection] = useState<'encode' | 'decode'>('encode')
 
-  const transformUrl = (operation: 'encode' | 'decode') => {
-    if (!input) {
-      setOutput('')
-      setError('Enter a URL or text to process')
-      return
-    }
+  const result = useMemo(() => {
+    if (!input) return { output: '', error: '' }
     try {
-      const next = operation === 'encode'
+      const next = direction === 'encode'
         ? mode === 'component' ? encodeURIComponent(input) : encodeURI(input)
         : mode === 'component' ? decodeURIComponent(input) : decodeURI(input)
-      setOutput(next)
-      setError('')
-      notify(operation === 'encode' ? 'URL encoded' : 'URL decoded')
+      return { output: next, error: '' }
     } catch (caught) {
-      setOutput('')
-      setError(caught instanceof Error ? caught.message : 'Unable to process this value')
+      return { output: '', error: caught instanceof Error ? caught.message : 'Unable to process this value' }
     }
-  }
+  }, [input, mode, direction])
+  const output = result.output
+  const error = result.error
 
   const clear = () => {
     setInput('')
-    setOutput('')
-    setError('')
+    notify('Cleared')
   }
 
-  const changeMode = (nextMode: 'component' | 'url') => {
-    if (nextMode === mode) return
-    setMode(nextMode)
-    setOutput('')
-    setError('')
+  const loadSample = () => {
+    setInput(urlStarter)
+    setDirection('encode')
+    setMode('component')
+    notify('Sample loaded')
+  }
+
+  const swap = () => {
+    if (!output) return
+    setInput(output)
+    setDirection((current) => current === 'encode' ? 'decode' : 'encode')
+    notify('Input and result swapped')
   }
 
   return (
     <div className="tool-layout editor-tool codec-tool">
       <div className="toolbar">
         <div className="toolbar-group">
-          <button className="primary-button" onClick={() => transformUrl('encode')}>Encode</button>
-          <button className="secondary-button" onClick={() => transformUrl('decode')}>Decode</button>
+          <div className="view-switcher" role="group" aria-label="URL operation">
+            <button className={direction === 'encode' ? 'active' : ''} onClick={() => setDirection('encode')} aria-pressed={direction === 'encode'}>Encode</button>
+            <button className={direction === 'decode' ? 'active' : ''} onClick={() => setDirection('decode')} aria-pressed={direction === 'decode'}>Decode</button>
+          </div>
           <div className="view-switcher" role="group" aria-label="Encoding scope">
-            <button className={mode === 'component' ? 'active' : ''} onClick={() => changeMode('component')} aria-pressed={mode === 'component'}>Component</button>
-            <button className={mode === 'url' ? 'active' : ''} onClick={() => changeMode('url')} aria-pressed={mode === 'url'}>Full URL</button>
+            <button className={mode === 'component' ? 'active' : ''} onClick={() => setMode('component')} aria-pressed={mode === 'component'}>Component</button>
+            <button className={mode === 'url' ? 'active' : ''} onClick={() => setMode('url')} aria-pressed={mode === 'url'}>Full URL</button>
           </div>
         </div>
         <div className="toolbar-group">
-          <CopyButton value={output}><Copy size={15} />Copy result</CopyButton>
-          <button className="ghost-button" onClick={clear}><Eraser size={15} />Clear</button>
+          <button className="secondary-button" onClick={swap} disabled={!output}><ArrowLeftRight size={15} />Swap</button>
+          <CopyButton value={output}><Copy size={15} />Copy</CopyButton>
+          <button className="ghost-button" onClick={clear} disabled={!input}><Eraser size={15} />Clear</button>
         </div>
       </div>
+      {error && <InlineMessage>{error}</InlineMessage>}
       <div className="split-editors codec-panels">
         <div className="editor-panel">
-          <div className="editor-panel-header"><span>Input</span><small>RAW</small></div>
+          <div className="editor-panel-header"><span>Input</span><small>INPUT</small></div>
           <textarea
             value={input}
-            onChange={(event) => {
-              setInput(event.target.value)
-              setOutput('')
-              setError('')
-            }}
+            onChange={(event) => setInput(event.target.value)}
             placeholder="Enter a URL, query parameter, or text…"
+            aria-invalid={Boolean(error)}
             autoFocus
           />
+          {!input && <button className="empty-sample-button" onClick={loadSample}>Load sample</button>}
         </div>
         <div className="editor-panel">
           <div className="editor-panel-header"><span>Result</span><small>OUTPUT</small></div>
           <textarea value={output} readOnly placeholder="The encoded or decoded result will appear here…" />
         </div>
       </div>
-      {error && <div className="error-banner" role="alert"><span>!</span>{error}</div>}
-      <p className="tool-hint">Component mode encodes reserved URL characters. Full URL mode preserves URL structure such as : / ? &amp; = and #.</p>
+      <p className="tool-hint">Results update as you type. Component mode encodes reserved URL characters; Full URL mode preserves structure such as : / ? &amp; = and #.</p>
     </div>
   )
 }
@@ -987,167 +1258,202 @@ function decodeBase64(value: string, urlSafe: boolean): string {
   }
 }
 
-function Base64Codec({ notify }: { notify: (message: string) => void }) {
+function Base64Codec({ notify }: { notify: Notify }) {
   const [input, setInput] = useState(base64Starter)
-  const [output, setOutput] = useState(() => encodeBase64(base64Starter, false))
   const [mode, setMode] = useState<'standard' | 'url'>('standard')
-  const [error, setError] = useState('')
+  const [direction, setDirection] = useState<'encode' | 'decode'>('encode')
 
-  const transformBase64 = (operation: 'encode' | 'decode') => {
-    if (!input) {
-      setOutput('')
-      setError('Enter text or Base64 to process')
-      return
-    }
+  const result = useMemo(() => {
+    if (!input) return { output: '', error: '' }
     try {
-      const next = operation === 'encode'
+      const next = direction === 'encode'
         ? encodeBase64(input, mode === 'url')
         : decodeBase64(input, mode === 'url')
-      setOutput(next)
-      setError('')
-      notify(operation === 'encode' ? 'Text encoded as Base64' : 'Base64 decoded')
+      return { output: next, error: '' }
     } catch (caught) {
-      setOutput('')
-      setError(caught instanceof Error ? caught.message : 'Unable to process this value')
+      return { output: '', error: caught instanceof Error ? caught.message : 'Unable to process this value' }
     }
-  }
+  }, [input, mode, direction])
+  const output = result.output
+  const error = result.error
 
   const clear = () => {
     setInput('')
-    setOutput('')
-    setError('')
+    notify('Cleared')
   }
 
-  const changeMode = (nextMode: 'standard' | 'url') => {
-    if (nextMode === mode) return
-    setMode(nextMode)
-    setOutput('')
-    setError('')
+  const loadSample = () => {
+    setInput(base64Starter)
+    setDirection('encode')
+    setMode('standard')
+    notify('Sample loaded')
+  }
+
+  const swap = () => {
+    if (!output) return
+    setInput(output)
+    setDirection((current) => current === 'encode' ? 'decode' : 'encode')
+    notify('Input and result swapped')
   }
 
   return (
     <div className="tool-layout editor-tool codec-tool">
       <div className="toolbar">
         <div className="toolbar-group">
-          <button className="primary-button" onClick={() => transformBase64('encode')}>Encode</button>
-          <button className="secondary-button" onClick={() => transformBase64('decode')}>Decode</button>
+          <div className="view-switcher" role="group" aria-label="Base64 operation">
+            <button className={direction === 'encode' ? 'active' : ''} onClick={() => setDirection('encode')} aria-pressed={direction === 'encode'}>Encode</button>
+            <button className={direction === 'decode' ? 'active' : ''} onClick={() => setDirection('decode')} aria-pressed={direction === 'decode'}>Decode</button>
+          </div>
           <div className="view-switcher" role="group" aria-label="Base64 variant">
-            <button className={mode === 'standard' ? 'active' : ''} onClick={() => changeMode('standard')} aria-pressed={mode === 'standard'}>Standard</button>
-            <button className={mode === 'url' ? 'active' : ''} onClick={() => changeMode('url')} aria-pressed={mode === 'url'}>Base64URL</button>
+            <button className={mode === 'standard' ? 'active' : ''} onClick={() => setMode('standard')} aria-pressed={mode === 'standard'}>Standard</button>
+            <button className={mode === 'url' ? 'active' : ''} onClick={() => setMode('url')} aria-pressed={mode === 'url'}>Base64URL</button>
           </div>
         </div>
         <div className="toolbar-group">
-          <CopyButton value={output}><Copy size={15} />Copy result</CopyButton>
-          <button className="ghost-button" onClick={clear}><Eraser size={15} />Clear</button>
+          <button className="secondary-button" onClick={swap} disabled={!output}><ArrowLeftRight size={15} />Swap</button>
+          <CopyButton value={output}><Copy size={15} />Copy</CopyButton>
+          <button className="ghost-button" onClick={clear} disabled={!input}><Eraser size={15} />Clear</button>
         </div>
       </div>
+      {error && <InlineMessage>{error}</InlineMessage>}
       <div className="split-editors codec-panels">
         <div className="editor-panel">
-          <div className="editor-panel-header"><span>Input</span><small>UTF-8 / BASE64</small></div>
+          <div className="editor-panel-header"><span>Input</span><small>INPUT</small></div>
           <textarea
             value={input}
-            onChange={(event) => {
-              setInput(event.target.value)
-              setOutput('')
-              setError('')
-            }}
+            onChange={(event) => setInput(event.target.value)}
             placeholder="Enter UTF-8 text to encode or Base64 to decode…"
+            aria-invalid={Boolean(error)}
             autoFocus
           />
+          {!input && <button className="empty-sample-button" onClick={loadSample}>Load sample</button>}
         </div>
         <div className="editor-panel">
           <div className="editor-panel-header"><span>Result</span><small>OUTPUT</small></div>
           <textarea value={output} readOnly placeholder="The encoded or decoded result will appear here…" />
         </div>
       </div>
-      {error && <div className="error-banner" role="alert"><span>!</span>{error}</div>}
-      <p className="tool-hint">Standard Base64 uses +, / and padding. Base64URL uses URL-safe - and _ characters without padding.</p>
+      <p className="tool-hint">Results update as you type. Standard Base64 uses +, / and padding; Base64URL uses URL-safe - and _ characters without padding.</p>
     </div>
   )
 }
 
-function HashGenerator({ notify }: { notify: (message: string) => void }) {
+function HashGenerator({ notify }: { notify: Notify }) {
   const [input, setInput] = useState(hashStarter)
   const [algorithm, setAlgorithm] = useState<HashAlgorithm>('SHA-256')
   const [encoding, setEncoding] = useState<HashEncoding>('hex')
   const [hashes, setHashes] = useState<{ hex: string; base64: string } | null>(hashStarterValue)
   const [error, setError] = useState('')
+  const [verifyMode, setVerifyMode] = useState(false)
+  const [expectedHash, setExpectedHash] = useState('')
   const output = hashes?.[encoding] ?? ''
   const byteCount = useMemo(() => new TextEncoder().encode(input).length, [input])
+  const normalizedExpected = encoding === 'hex' ? expectedHash.trim().toLowerCase() : expectedHash.trim()
+  const verifyMatches = Boolean(normalizedExpected && output && normalizedExpected === output)
 
-  const generate = async () => {
+  useEffect(() => {
     if (!input) {
       setHashes(null)
-      setError('Enter text to generate a hash')
+      setError('')
       return
     }
-    try {
-      const digest = await window.crypto.subtle.digest(algorithm, new TextEncoder().encode(input))
-      const bytes = new Uint8Array(digest)
-      const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
-      let binary = ''
-      for (const byte of bytes) binary += String.fromCharCode(byte)
-      setHashes({ hex, base64: window.btoa(binary) })
-      setError('')
-      notify(`${algorithm} hash generated`)
-    } catch (caught) {
+    if (!window.crypto?.subtle) {
       setHashes(null)
-      setError(caught instanceof Error ? caught.message : 'Unable to generate the hash')
+      setError('Web Crypto is unavailable in this browser context. Open TextBench over HTTPS or localhost.')
+      return
     }
-  }
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      try {
+        const digest = await window.crypto.subtle.digest(algorithm, new TextEncoder().encode(input))
+        if (cancelled) return
+        const bytes = new Uint8Array(digest)
+        const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+        let binary = ''
+        for (const byte of bytes) binary += String.fromCharCode(byte)
+        setHashes({ hex, base64: window.btoa(binary) })
+        setError('')
+      } catch (caught) {
+        if (cancelled) return
+        setHashes(null)
+        setError(caught instanceof Error ? caught.message : 'Unable to generate the hash')
+      }
+    }, 180)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [input, algorithm])
 
   const clear = () => {
     setInput('')
     setHashes(null)
     setError('')
+    notify('Cleared')
+  }
+
+  const loadSample = () => {
+    setInput(hashStarter)
+    setAlgorithm('SHA-256')
+    setEncoding('hex')
+    notify('Sample loaded')
   }
 
   return (
     <div className="tool-layout editor-tool codec-tool">
       <div className="toolbar">
         <div className="toolbar-group">
-          <button className="primary-button" onClick={generate}><Fingerprint size={15} />Generate</button>
           <div className="view-switcher" role="group" aria-label="Hash algorithm">
             {(['SHA-256', 'SHA-384', 'SHA-512'] as HashAlgorithm[]).map((item) => (
               <button key={item} className={algorithm === item ? 'active' : ''} onClick={() => { setAlgorithm(item); setHashes(null) }} aria-pressed={algorithm === item}>{item}</button>
             ))}
           </div>
+          {!input && <button className="ghost-button" onClick={loadSample}><FileText size={15} />Sample</button>}
         </div>
         <div className="toolbar-group">
           <div className="view-switcher" role="group" aria-label="Hash output encoding">
             <button className={encoding === 'hex' ? 'active' : ''} onClick={() => setEncoding('hex')} aria-pressed={encoding === 'hex'}>Hex</button>
             <button className={encoding === 'base64' ? 'active' : ''} onClick={() => setEncoding('base64')} aria-pressed={encoding === 'base64'}>Base64</button>
           </div>
-          <CopyButton value={output}><Copy size={15} />Copy hash</CopyButton>
-          <button className="ghost-button" onClick={clear}><Eraser size={15} />Clear</button>
+          <button className={`secondary-button${verifyMode ? ' is-active' : ''}`} onClick={() => setVerifyMode((current) => !current)} aria-pressed={verifyMode}>Verify</button>
+          <CopyButton value={output}><Copy size={15} />Copy</CopyButton>
+          <button className="ghost-button" onClick={clear} disabled={!input}><Eraser size={15} />Clear</button>
         </div>
       </div>
+      {error && <InlineMessage>{error}</InlineMessage>}
       <div className="split-editors codec-panels">
         <div className="editor-panel">
-          <div className="editor-panel-header"><span>Text input</span><small>{byteCount.toLocaleString('en-US')} UTF-8 BYTES</small></div>
+          <div className="editor-panel-header"><span>Text input</span><small>INPUT · {byteCount.toLocaleString('en-US')} B</small></div>
           <textarea
             value={input}
-            onChange={(event) => {
-              setInput(event.target.value)
-              setHashes(null)
-              setError('')
-            }}
+            onChange={(event) => setInput(event.target.value)}
             placeholder="Enter text to hash…"
             autoFocus
           />
         </div>
         <div className="editor-panel">
-          <div className="editor-panel-header"><span>{algorithm} hash</span><small>{encoding.toUpperCase()}</small></div>
+          <div className="editor-panel-header"><span>{algorithm} hash</span><small>OUTPUT · {encoding.toUpperCase()}</small></div>
           <textarea value={output} readOnly placeholder="The generated hash will appear here…" />
+          {verifyMode && (
+            <div className="hash-verify">
+              <input
+                value={expectedHash}
+                onChange={(event) => setExpectedHash(event.target.value)}
+                placeholder={`Paste ${encoding.toUpperCase()} hash to compare…`}
+                aria-label="Expected hash"
+                spellCheck={false}
+              />
+              {expectedHash.trim() && output && <span className={verifyMatches ? 'match' : 'no-match'}>{verifyMatches ? 'Match' : 'No match'}</span>}
+            </div>
+          )}
         </div>
       </div>
-      {error && <div className="error-banner" role="alert"><span>!</span>{error}</div>}
-      <p className="tool-hint">Hashing is one-way. TextBench processes the entire input locally using the browser's Web Crypto API.</p>
+      <p className="tool-hint">Hashes update as you type. TextBench processes the entire input locally using the browser's Web Crypto API.</p>
     </div>
   )
 }
 
-function TimestampConverter({ notify }: { notify: (message: string) => void }) {
+function TimestampConverter({ notify }: { notify: Notify }) {
   const now = new Date()
   const [unit, setUnit] = useState<TimestampUnit>('ms')
   const [timestamp, setTimestamp] = useState(String(now.getTime()))
@@ -1156,8 +1462,11 @@ function TimestampConverter({ notify }: { notify: (message: string) => void }) {
   const timestampDate = useMemo(() => {
     const value = Number(timestamp.trim())
     if (!timestamp.trim() || !Number.isFinite(value)) return null
-    return new Date(unit === 's' ? value * 1000 : value)
+    const date = new Date(unit === 's' ? value * 1000 : value)
+    return Number.isNaN(date.getTime()) ? null : date
   }, [timestamp, unit])
+  const timestampInvalid = timestamp.trim() !== '' && timestampDate === null
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time'
 
   const dateTimestamp = useMemo(() => {
     const date = parseLocalDateTime(dateInput)
@@ -1196,13 +1505,21 @@ function TimestampConverter({ notify }: { notify: (message: string) => void }) {
           <div className="card-eyebrow"><Hash size={16} />Timestamp → Date</div>
           <h2>Enter a timestamp</h2>
           <div className="input-with-unit">
-            <input value={timestamp} onChange={(event) => setTimestamp(event.target.value)} inputMode="numeric" />
+            <input
+              value={timestamp}
+              onChange={(event) => setTimestamp(event.target.value)}
+              inputMode="numeric"
+              aria-label="Timestamp value"
+              aria-invalid={timestampInvalid}
+              aria-describedby={timestampInvalid ? 'timestamp-error' : undefined}
+            />
             <span>{unit}</span>
           </div>
+          {timestampInvalid && <p className="field-error" id="timestamp-error" role="alert">Enter a valid timestamp</p>}
           <div className="result-box">
             <span>Local time</span>
-            <strong>{timestampDate ? formatLocalDate(timestampDate) : 'Enter a valid timestamp'}</strong>
-            <CopyButton value={timestampDate ? formatLocalDate(timestampDate) : ''} ariaLabel="Copy date"><Clipboard size={16} /></CopyButton>
+            <strong>{timestampDate ? formatLocalDate(timestampDate) : '—'}</strong>
+            <CopyButton value={timestampDate ? formatLocalDate(timestampDate) : ''} ariaLabel="Copy date" compact><Clipboard size={16} /></CopyButton>
           </div>
         </article>
 
@@ -1220,16 +1537,16 @@ function TimestampConverter({ notify }: { notify: (message: string) => void }) {
           <div className="result-box">
             <span>{unit === 's' ? 'Timestamp in seconds' : 'Timestamp in milliseconds'}</span>
             <strong className="mono">{dateTimestamp || '—'}</strong>
-            <CopyButton value={dateTimestamp} ariaLabel="Copy timestamp"><Clipboard size={16} /></CopyButton>
+            <CopyButton value={dateTimestamp} ariaLabel="Copy timestamp" compact><Clipboard size={16} /></CopyButton>
           </div>
         </article>
       </div>
-      <p className="tool-hint">Dates are converted using your browser's local time zone.</p>
+      <p className="tool-hint">Dates are converted using your local time zone ({timeZone}).</p>
     </div>
   )
 }
 
-function WordCounter() {
+function WordCounter({ notify }: { notify: Notify }) {
   const [text, setText] = useState(wordCounterStarter)
   const stats = useMemo(() => {
     const characters = Array.from(text).length
@@ -1240,18 +1557,31 @@ function WordCounter() {
     return { characters, nonWhitespace, chinese, words, lines }
   }, [text])
 
+  const clear = () => {
+    setText('')
+    notify('Cleared')
+  }
+
   return (
     <div className="counter-tool">
+      <div className="toolbar counter-toolbar">
+        <div className="markdown-status">Statistics update as you type</div>
+        <div className="toolbar-group">
+          {!text && <button className="ghost-button" onClick={() => { setText(wordCounterStarter); notify('Sample loaded') }}><FileText size={15} />Sample</button>}
+          <button className="ghost-button" onClick={clear} disabled={!text}><Eraser size={15} />Clear</button>
+        </div>
+      </div>
       <div className="stats-grid">
         <StatCard label="Characters" value={stats.characters} accent />
         <StatCard label="Non-whitespace" value={stats.nonWhitespace} />
         <StatCard label="Chinese characters" value={stats.chinese} />
         <StatCard label="Words" value={stats.words} />
+        <StatCard label="Lines" value={stats.lines} />
       </div>
       <div className="text-area-card">
         <div className="text-area-head">
           <span>Text input</span>
-          <div><span>{stats.lines} lines</span><button onClick={() => setText('')} disabled={!text}><Eraser size={14} />Clear</button></div>
+          <div><span>{stats.lines} lines</span></div>
         </div>
         <textarea
           value={text}
@@ -1271,7 +1601,7 @@ type RegexMatch = {
   groups: string[]
 }
 
-function RegexTester() {
+function RegexTester({ notify }: { notify: Notify }) {
   const [pattern, setPattern] = useState('\\b(?:TextBench|regex)\\b')
   const [flags, setFlags] = useState('gi')
   const [text, setText] = useState('TextBench includes a Regex Tester. Use regex patterns to find text in real time.')
@@ -1305,6 +1635,14 @@ function RegexTester() {
   const clear = () => {
     setPattern('')
     setText('')
+    notify('Cleared')
+  }
+
+  const loadSample = () => {
+    setPattern('\\b(?:TextBench|regex)\\b')
+    setFlags('gi')
+    setText('TextBench includes a Regex Tester. Use regex patterns to find text in real time.')
+    notify('Sample loaded')
   }
 
   return (
@@ -1312,16 +1650,26 @@ function RegexTester() {
       <div className="regex-controls">
         <label className="regex-pattern-input">
           <span>/</span>
-          <input value={pattern} onChange={(event) => setPattern(event.target.value)} placeholder="Enter a regular expression" aria-label="Regular expression" spellCheck={false} />
+          <input
+            value={pattern}
+            onChange={(event) => setPattern(event.target.value)}
+            placeholder="Enter a regular expression"
+            aria-label="Regular expression"
+            aria-invalid={Boolean(result.error)}
+            spellCheck={false}
+          />
           <span>/</span>
         </label>
         <div className="regex-flags" role="group" aria-label="Regular expression flags">
           {['g', 'i', 'm', 's', 'u'].map((flag) => (
-            <button key={flag} className={flags.includes(flag) ? 'active' : ''} onClick={() => toggleFlag(flag)} aria-pressed={flags.includes(flag)} title={`Toggle ${flag} flag`}>{flag}</button>
+            <button key={flag} className={flags.includes(flag) ? 'active' : ''} onClick={() => toggleFlag(flag)} aria-pressed={flags.includes(flag)} title={`${flag}: ${flag === 'g' ? 'global' : flag === 'i' ? 'ignore case' : flag === 'm' ? 'multiline' : flag === 's' ? 'dotAll' : 'unicode'}`}>{flag}</button>
           ))}
         </div>
+        {!pattern && !text && <button className="ghost-button" onClick={loadSample}><FileText size={15} />Sample</button>}
         <button className="ghost-button" onClick={clear} disabled={!pattern && !text}><Eraser size={15} />Clear</button>
       </div>
+
+      {result.error && <InlineMessage>{result.error}</InlineMessage>}
 
       <div className="regex-workspace">
         <section className="text-area-card regex-text-card">
@@ -1332,7 +1680,7 @@ function RegexTester() {
         <section className="editor-panel regex-result-panel">
           <div className="editor-panel-header"><span>Match results</span><small>{result.error ? 'INVALID' : `${result.matches.length} MATCH${result.matches.length === 1 ? '' : 'ES'}`}</small></div>
           {result.error ? (
-            <div className="regex-error" role="alert"><span>!</span>{result.error}</div>
+            <div className="regex-empty"><Regex size={25} /><span>Fix the pattern to see matches</span></div>
           ) : (
             <>
               <RegexHighlightedText text={text} matches={result.matches} />
@@ -1341,6 +1689,7 @@ function RegexTester() {
                   <div className="regex-match" key={`${match.index}-${index}`}>
                     <span>#{index + 1} · index {match.index}</span>
                     <code>{match.value || '(empty match)'}</code>
+                    <CopyButton value={match.value || '(empty match)'} ariaLabel={`Copy match ${index + 1}`} compact><Copy size={14} /></CopyButton>
                     {match.groups.map((group, groupIndex) => <small key={groupIndex}>Group {groupIndex + 1}: {group || '(empty)'}</small>)}
                   </div>
                 )) : <div className="regex-empty"><Regex size={25} /><span>{pattern ? 'No matches found' : 'Enter a pattern to begin testing'}</span></div>}
@@ -1349,7 +1698,7 @@ function RegexTester() {
           )}
         </section>
       </div>
-      <p className="tool-hint">Matches are evaluated locally as JavaScript regular expressions. The global flag is used automatically to show every match.</p>
+      <p className="tool-hint">Matches are evaluated locally as JavaScript regular expressions. Flags: g global, i ignore case, m multiline, s dotAll, u unicode. The global flag is applied automatically.</p>
     </div>
   )
 }

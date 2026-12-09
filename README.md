@@ -19,4 +19,4 @@ TextBench is a collection of developer-focused text utilities that run entirely 
 - **Base64 Encoder / Decoder** — Encode and decode UTF-8 text using Standard Base64 or Base64URL.
 - **Hash Generator** — Generate SHA-256, SHA-384, and SHA-512 hashes with Hex or Base64 output.
 
-All content is processed locally in the current browser session. TextBench does not upload input or store it in browser storage.
+All content is processed locally in the current browser session. TextBench never uploads or stores your input; only the light/dark theme preference is saved in local storage.

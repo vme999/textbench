@@ -7,6 +7,15 @@
     <meta name="theme-color" content="#0b0d12" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <title>TextBench</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('textbench-theme')
+          var theme = saved === 'dark' || saved === 'light' ? saved : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+          document.documentElement.dataset.theme = theme
+        } catch (error) {}
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>
