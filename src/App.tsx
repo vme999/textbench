@@ -5,7 +5,6 @@ import remarkGfm from 'remark-gfm'
 import {
   AlignLeft,
   ArrowLeftRight,
-  ArrowRight,
   Binary,
   Braces,
   Check,
@@ -345,11 +344,8 @@ function App() {
   const [actionFeedback, setActionFeedback] = useState(false)
   const [sidebarExpanded, setSidebarExpanded] = useState(true)
   const [scrolled, setScrolled] = useState(false)
-  const [paletteOpen, setPaletteOpen] = useState(false)
-  const [paletteQuery, setPaletteQuery] = useState('')
   const feedbackTimer = useRef<number | undefined>(undefined)
   const workspaceRef = useRef<HTMLElement | null>(null)
-  const paletteInputRef = useRef<HTMLInputElement | null>(null)
   const activeMeta = tools.find((tool) => tool.id === activeTool)!
 
   useEffect(() => {
@@ -403,11 +399,6 @@ function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault()
-        setPaletteOpen(true)
-        return
-      }
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
         const page = document.querySelector('.tool-page:not([hidden])')
         const activeAction = page?.querySelector<HTMLButtonElement>('.transform-button.is-active')
@@ -424,17 +415,9 @@ function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  useEffect(() => {
-    if (!paletteOpen) return
-    setPaletteQuery('')
-    const frame = window.requestAnimationFrame(() => paletteInputRef.current?.focus())
-    return () => window.cancelAnimationFrame(frame)
-  }, [paletteOpen])
-
   const switchTool = (tool: ToolId) => {
     window.location.hash = tool
     setActiveTool(tool)
-    setPaletteOpen(false)
   }
 
   const notify: Notify = () => {
@@ -443,12 +426,6 @@ function App() {
     if (feedbackTimer.current !== undefined) window.clearTimeout(feedbackTimer.current)
     feedbackTimer.current = window.setTimeout(() => setActionFeedback(false), 650)
   }
-
-  const paletteResults = tools.filter((tool) => {
-    const query = paletteQuery.trim().toLowerCase()
-    if (!query) return true
-    return `${tool.label} ${tool.title ?? ''} ${tool.shortLabel} ${tool.description}`.toLowerCase().includes(query)
-  })
 
   return (
     <>
@@ -503,14 +480,6 @@ function App() {
           <div className="topbar-actions">
             <button
               className="icon-button"
-              onClick={() => setPaletteOpen(true)}
-              aria-label="Search tools"
-              title="Search tools (⌘K)"
-            >
-              <Search size={18} />
-            </button>
-            <button
-              className="icon-button"
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
               aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
               title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
@@ -535,46 +504,6 @@ function App() {
       </main>
 
       </div>
-      {paletteOpen && (
-        <div className="palette-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) setPaletteOpen(false) }}>
-          <div className="command-palette" role="dialog" aria-modal="true" aria-label="Search tools">
-            <div className="palette-search">
-              <Search size={16} />
-              <input
-                ref={paletteInputRef}
-                value={paletteQuery}
-                onChange={(event) => setPaletteQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape') setPaletteOpen(false)
-                  if (event.key === 'Enter' && paletteResults[0]) {
-                    event.preventDefault()
-                    switchTool(paletteResults[0].id)
-                  }
-                }}
-                placeholder="Search tools…"
-                aria-label="Search tools"
-              />
-              <kbd>⌘K</kbd>
-            </div>
-            <div className="palette-list">
-              {paletteResults.map((tool) => {
-                const Icon = tool.icon
-                return (
-                  <button key={tool.id} type="button" className={activeTool === tool.id ? 'is-active' : ''} onClick={() => switchTool(tool.id)}>
-                    <span className="palette-icon"><Icon size={17} /></span>
-                    <span className="palette-copy">
-                      <strong>{tool.title ?? tool.label}</strong>
-                      <small>{tool.description}</small>
-                    </span>
-                    <ArrowRight size={15} />
-                  </button>
-                )
-              })}
-              {paletteResults.length === 0 && <p className="palette-empty">No tools found</p>}
-            </div>
-          </div>
-        </div>
-      )}
     </>
   )
 }
